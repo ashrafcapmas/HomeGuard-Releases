@@ -25,14 +25,35 @@ ENV_FILE="$ENV_DIR/homeguard.env"
 DB_FILE="$INSTALL_DIR/homeguard.db"
 BIN_FILE="$INSTALL_DIR/homeguard-go"
 TMP_DIR="$(mktemp -d /tmp/homeguard-install.XXXXXX)"
-ADMIN_PASS_GENERATED=""
+ADMIN_FIRST_LOGIN=""
 
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 
-say()  { printf '\n==> %s\n' "$*"; }
-ok()   { printf '    ✓ %s\n' "$*"; }
-fail() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
+# ---------- شكل احترافي: ألوان لو التيرمنال يدعمها ----------
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_GREEN=$(printf '\033[1;32m'); C_GOLD=$(printf '\033[1;33m')
+    C_RED=$(printf '\033[1;31m');   C_DIM=$(printf '\033[2m')
+    C_BOLD=$(printf '\033[1m');     C_OFF=$(printf '\033[0m')
+else
+    C_GREEN=""; C_GOLD=""; C_RED=""; C_DIM=""; C_BOLD=""; C_OFF=""
+fi
+STEP_N=0
+banner() {
+    printf '\n%s============================================================%s\n' "$C_GREEN" "$C_OFF"
+    printf '  %sHome%sGuard%s  %s— مثبت تلقائي كامل%s\n' "$C_BOLD" "$C_GREEN" "$C_OFF" "$C_DIM" "$C_OFF"
+    printf '  %sRADIUS وهوت سبوت احترافي — أمر واحد وكل حاجة تجهز%s\n' "$C_DIM" "$C_OFF"
+    printf '%s============================================================%s\n' "$C_GREEN" "$C_OFF"
+}
+step() {
+    STEP_N=$((STEP_N + 1))
+    printf '\n%s[%s/8]%s %s%s%s\n' "$C_GOLD" "$STEP_N" "$C_OFF" "$C_BOLD" "$*" "$C_OFF"
+}
+info() { printf '      %s\n' "$*"; }
+ok()   { printf '      %s✓%s %s\n' "$C_GREEN" "$C_OFF" "$*"; }
+warn() { printf '      %s⚠ %s%s\n' "$C_GOLD" "$*" "$C_OFF"; }
+fail() { printf '\n%s✗ %s%s\n' "$C_RED" "$*" "$C_OFF" >&2; exit 1; }
+banner
 
 # ---------- لازم مسئول ----------
 if [ "$(id -u)" -ne 0 ]; then
@@ -54,10 +75,12 @@ case "$(uname -m)" in
     *) fail "معالج غير مدعوم: $(uname -m) — المدعوم: ARMv7 وARM64 وAMD64 و386." ;;
 esac
 
-say "النظام: ${PRETTY_NAME:-$DISTRO_ID} — المعالج: $(uname -m) — النسخة: linux-$ARCH"
+step "اكتشاف النظام والمعالج"
+info "النظام: ${PRETTY_NAME:-$DISTRO_ID}"
+info "المعالج: $(uname -m) — نسخة HomeGuard المناسبة: linux-$ARCH"
 
 # ---------- تثبيت FreeRADIUS حسب النظام ----------
-say "تثبيت FreeRADIUS والأدوات اللازمة..."
+step "تثبيت FreeRADIUS والأدوات اللازمة"
 case "$DISTRO_ID $DISTRO_LIKE" in
     *alpine*)
         apk update
@@ -94,7 +117,7 @@ fi
 ok "إعدادات FreeRADIUS في: $RADDB"
 
 # ---------- تنزيل آخر نسخة والتحقق من البصمة ----------
-say "تنزيل آخر نسخة HomeGuard لمعالجك..."
+step "تنزيل آخر نسخة HomeGuard والتحقق من بصمتها"
 curl -fsSL -H "Accept: application/vnd.github+json" \
     "https://api.github.com/repos/$REPO/releases/latest" \
     -o "$TMP_DIR/release.json" || fail "مش قادر أوصل لـGitHub — اتأكد من الإنترنت وجرّب تاني."
@@ -113,7 +136,7 @@ curl -fsSL "$ASSET_URL" -o "$TMP_DIR/$ASSET"
 ok "بصمة SHA256 سليمة"
 
 # ---------- المستخدم والمجلدات ----------
-say "تجهيز مستخدم السيرفر والمجلدات..."
+step "تجهيز مستخدم السيرفر والمجلدات"
 if ! id homeguard >/dev/null 2>&1; then
     case "$DISTRO_ID" in
         alpine) addgroup -S homeguard 2>/dev/null || true
@@ -161,22 +184,63 @@ if [ -d "$RADDB/policy.d" ]; then
     chgrp -R homeguard "$RADDB/policy.d" && chmod g+w "$RADDB/policy.d"
 fi
 
+# ---------- اختيار بورت اللوحة ----------
+step "اختيار بورت اللوحة وتجهيز الإعدادات"
+port_busy() {
+    if command -v ss >/dev/null 2>&1; then
+        ss -tln 2>/dev/null | awk '{print $4}' | grep -q ":$1$"
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -tln 2>/dev/null | awk '{print $4}' | grep -q ":$1$"
+    else
+        return 1
+    fi
+}
+PORT=""
+# إعادة تثبيت/تحديث: خليك على البورت الحالي عشان الرابط ما يتغيرش
+if [ -f "$ENV_FILE" ]; then
+    PORT=$(sed -n 's/^HOMEGUARD_PORT=//p' "$ENV_FILE" | head -1)
+fi
+if [ -z "$PORT" ]; then
+    for f in /etc/systemd/system/homeguard.service /etc/init.d/homeguard; do
+        if [ -f "$f" ]; then
+            PORT=$(grep -oE '[-]-port [0-9]+' "$f" | head -1 | awk '{print $2}')
+            [ -n "$PORT" ] && break
+        fi
+    done
+fi
+PORT_CHANGED=""
+if [ -n "$PORT" ]; then
+    ok "إعادة تثبيت/تحديث — اللوحة هتفضل على بورت $PORT"
+elif ! port_busy 8080; then
+    PORT=8080
+    ok "بورت 8080 فاضي — اللوحة هتشتغل عليه"
+else
+    for p in 8081 8082 8083 8084 8085 8086 8087 8088 8089 8090 18080 18081 28080; do
+        if ! port_busy "$p"; then PORT=$p; break; fi
+    done
+    [ -n "$PORT" ] || fail "بورت 8080 وكل البدائل مشغولة — فضّي بورت وجرّب تاني."
+    PORT_CHANGED=1
+    warn "بورت 8080 مشغول ببرنامج تاني — اخترت بورت $PORT الفاضي للوحة HomeGuard"
+fi
+
 # ---------- ملف الإعدادات ----------
 if [ -f "$ENV_FILE" ]; then
+    grep -q '^HOMEGUARD_PORT=' "$ENV_FILE" || echo "HOMEGUARD_PORT=$PORT" >> "$ENV_FILE"
     ok "ملف الإعدادات موجود — سيبته زي ما هو"
 else
-    say "إنشاء ملف الإعدادات..."
+    info "إنشاء ملف الإعدادات..."
     if [ ! -f "$DB_FILE" ]; then
-        ADMIN_PASS_GENERATED=$(head -c 64 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 16)
+        ADMIN_FIRST_LOGIN=1
     fi
     {
         echo "# إعدادات HomeGuard — المثبت التلقائي عمل الملف ده"
         echo "TZ=Africa/Cairo"
         echo "HOMEGUARD_ADMIN_USER=admin"
-        if [ -n "$ADMIN_PASS_GENERATED" ]; then
-            echo "# كلمة سر المسئول الأول — احذف السطر ده بعد أول دخول وتغييرها"
-            echo "HOMEGUARD_ADMIN_PASS=$ADMIN_PASS_GENERATED"
+        if [ -n "$ADMIN_FIRST_LOGIN" ]; then
+            echo "# أول دخول: admin / admin — السيرفر هيجبرك تغيّر كلمة السر، واحذف السطر ده بعدها"
+            echo "HOMEGUARD_ADMIN_PASS=admin"
         fi
+        echo "HOMEGUARD_PORT=$PORT"
         echo "HOMEGUARD_CLIENTS_CONF=$RADDB/clients.conf"
         echo "HOMEGUARD_RADDB_DIR=$RADDB"
     } > "$ENV_FILE"
@@ -185,7 +249,7 @@ else
 fi
 
 # ---------- ربط FreeRADIUS بقاعدة البيانات ----------
-say "ربط FreeRADIUS بقاعدة بيانات HomeGuard..."
+step "ربط FreeRADIUS بقاعدة بيانات HomeGuard"
 if [ -f "$RADDB/mods-available/sql" ]; then
     [ -f "$RADDB/mods-available/sql.homeguard-orig" ] \
         || cp "$RADDB/mods-available/sql" "$RADDB/mods-available/sql.homeguard-orig"
@@ -210,7 +274,7 @@ if [ -f "$RADDB/clients.conf" ] && grep -q 'testing123' "$RADDB/clients.conf"; t
 fi
 
 # ---------- الإقلاع الذاتي والتشغيل ----------
-say "تفعيل الإقلاع الذاتي وتشغيل الخدمات..."
+step "تفعيل الإقلاع الذاتي وتشغيل الخدمات"
 INIT="none"
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     INIT="systemd"
@@ -236,7 +300,7 @@ User=homeguard
 Group=homeguard
 WorkingDirectory=$INSTALL_DIR
 EnvironmentFile=$ENV_FILE
-ExecStart=$BIN_FILE --db $DB_FILE --host 0.0.0.0 --port 8080
+ExecStart=$BIN_FILE --db $DB_FILE --host 0.0.0.0 --port $PORT
 Restart=on-failure
 RestartSec=5
 UMask=0007
@@ -254,7 +318,7 @@ elif [ "$INIT" = "openrc" ]; then
 #!/sbin/openrc-run
 description="HomeGuard RADIUS panel and engine"
 command="$BIN_FILE"
-command_args="--db $DB_FILE --host 0.0.0.0 --port 8080"
+command_args="--db $DB_FILE --host 0.0.0.0 --port $PORT"
 command_user="homeguard:homeguard"
 directory="$INSTALL_DIR"
 command_background="yes"
@@ -283,16 +347,17 @@ else
     # مافيش نظام إقلاع معروف (زي chroot): شغّل في الخلفية ونبّه
     printf '%s\n' "تحذير: مافيش systemd ولا OpenRC — هشغّل السيرفر في الخلفية، والإقلاع الذاتي محتاج تظبيط يدوي على جهازك."
     ( set -a; . "$ENV_FILE"; set +a
-      cd "$INSTALL_DIR" && nohup "$BIN_FILE" --db "$DB_FILE" --host 0.0.0.0 --port 8080 \
+      cd "$INSTALL_DIR" && nohup "$BIN_FILE" --db "$DB_FILE" --host 0.0.0.0 --port $PORT \
           >> "$INSTALL_DIR/logs/panel.log" 2>&1 & )
 fi
 ok "خدمة HomeGuard اشتغلت"
 
+step "التحقق النهائي"
 # استنى اللوحة ترد
 HEALTH=""
 i=0
 while [ $i -lt 20 ]; do
-    if curl -fsS http://127.0.0.1:8080/health 2>/dev/null | grep -q '"ok"'; then
+    if curl -fsS http://127.0.0.1:$PORT/health 2>/dev/null | grep -q '"ok"'; then
         HEALTH="ok"; break
     fi
     i=$((i + 1)); sleep 1
@@ -321,18 +386,30 @@ ok "FreeRADIUS اشتغل"
 IP_ADDR=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1 || true)
 [ -n "$IP_ADDR" ] || IP_ADDR="<عنوان-IP-الجهاز>"
 
-printf '\n============================================================\n'
-printf '  ✓ HomeGuard اتثبّت واشتغل بنجاح\n'
-printf '============================================================\n'
-printf '  افتح اللوحة من الشبكة المحلية:\n'
-printf '    http://%s:8080\n' "$IP_ADDR"
-printf '  اسم المستخدم: admin\n'
-if [ -n "$ADMIN_PASS_GENERATED" ]; then
-    printf '  كلمة السر المؤقتة: %s\n' "$ADMIN_PASS_GENERATED"
-    printf '  (السيرفر هيطلب تغييرها عند أول دخول — احفظها دلوقتي)\n'
+INIT_LABEL="يدوي (مافيش systemd ولا OpenRC)"
+[ "$INIT" = "systemd" ] && INIT_LABEL="systemd — بيشتغل لوحده بعد الريستارت"
+[ "$INIT" = "openrc" ] && INIT_LABEL="OpenRC — بيشتغل لوحده بعد الريستارت"
+
+printf '\n%s============================================================%s\n' "$C_GREEN" "$C_OFF"
+printf '  %s✓ HomeGuard اتثبّت واشتغل بنجاح%s\n' "$C_BOLD" "$C_OFF"
+printf '%s------------------------------------------------------------%s\n' "$C_DIM" "$C_OFF"
+printf '  رابط اللوحة : %shttp://%s:%s%s\n' "$C_BOLD" "$IP_ADDR" "$PORT" "$C_OFF"
+if [ -n "$PORT_CHANGED" ]; then
+    printf '  البورت      : %s  %s(8080 كان مشغولًا، فاخترنا البورت الفاضي ده)%s\n' "$PORT" "$C_GOLD" "$C_OFF"
 else
-    printf '  كلمة السر: زي ما هي (قاعدة بيانات موجودة من قبل)\n'
+    printf '  البورت      : %s\n' "$PORT"
 fi
-printf '\n  الخطوة الجاية: ادخل اللوحة وافتح «معالج الميكروتك» واربط الراوتر.\n'
+printf '  اسم المستخدم: admin\n'
+if [ -n "$ADMIN_FIRST_LOGIN" ]; then
+    printf '  كلمة السر   : admin  %s(أول دخول — السيرفر هيجبرك تغيّرها فورًا)%s\n' "$C_GOLD" "$C_OFF"
+else
+    printf '  كلمة السر   : زي ما هي (قاعدة بيانات موجودة من قبل)\n'
+fi
+printf '  النسخة      : %s\n' "$ASSET"
+printf '  النظام      : %s — %s\n' "${PRETTY_NAME:-$DISTRO_ID}" "$(uname -m)"
+printf '  الإقلاع الذاتي: %s\n' "$INIT_LABEL"
+printf '  السجل       : %s/logs/panel.log\n' "$INSTALL_DIR"
+printf '%s------------------------------------------------------------%s\n' "$C_DIM" "$C_OFF"
+printf '  الخطوة الجاية: ادخل اللوحة وافتح «معالج الميكروتك» واربط الراوتر.\n'
 printf '  للتحديث بعد كده: شغّل نفس المثبت تاني، هيجيب آخر نسخة ويحافظ على بياناتك.\n'
-printf '============================================================\n'
+printf '%s============================================================%s\n' "$C_GREEN" "$C_OFF"
