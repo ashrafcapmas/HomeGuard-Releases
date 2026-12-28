@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" role="img" aria-label="HomeGuard">
+  <title>HomeGuard</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#eef8f1"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="956" height="316" rx="36" fill="url(#bg)" stroke="#d7ecdd" stroke-width="2"/>
+  <!-- Green router mark above the smaller black "Home" -->
+  <g transform="translate(306 46) scale(0.92)">
+    <path d="M18 24a20 20 0 0 1 28 0" fill="none" stroke="#22a653" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M24 31a11 11 0 0 1 16 0" fill="none" stroke="#22a653" stroke-width="4.5" stroke-linecap="round"/>
+    <circle cx="32" cy="37" r="3" fill="#22a653"/>
+    <rect x="7" y="43" width="50" height="14" rx="6" fill="#22a653"/>
+    <circle cx="17" cy="50" r="2.4" fill="#ffffff"/>
+    <circle cx="26" cy="50" r="2.4" fill="#ffffff"/>
+    <circle cx="35" cy="50" r="2.4" fill="#bfe8cc"/>
+  </g>
+  <text x="252" y="214" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="60" font-weight="800" letter-spacing="-2" fill="#111827">Home</text>
+  <text x="416" y="214" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="100" font-weight="800" letter-spacing="-3" fill="#18a957">Guard</text>
+  <text x="480" y="262" text-anchor="middle" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="19" font-weight="700" letter-spacing="7" fill="#5b7a66">RADIUS HOTSPOT</text>
+</svg>
