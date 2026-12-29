@@ -7,6 +7,14 @@
 #    curl -fsSL https://raw.githubusercontent.com/ashrafcapmas/HomeGuard-Releases/main/install.sh -o /tmp/homeguard-install.sh
 #    sudo sh /tmp/homeguard-install.sh
 #
+#  القناة (النسخة): الافتراضي Home — هي النسخة العامة.
+#    sudo sh /tmp/homeguard-install.sh home    # أو HOMEGUARD_EDITION=home
+#    sudo sh /tmp/homeguard-install.sh full    # النسخة الكاملة
+#  المثبت بيبحث قائمة الـReleases كلها عن أحدث نسخة من قناته
+#  لمعالجك (مش releases/latest، عشان القناتين عايشين في نفس
+#  الريبو وlatest هي آخر واحدة اتنشرت أيًا كانت قناتها).
+#  HOMEGUARD_DRY_RUN=1 = يعرض اللي هيختاره ويخرج من غير تثبيت.
+#
 #  المثبت بيعمل لوحده:
 #    1) يكتشف نظام Linux والمعالج
 #    2) يثبّت FreeRADIUS وأدواته حسب النظام
@@ -53,10 +61,69 @@ info() { printf '      %s\n' "$*"; }
 ok()   { printf '      %s✓%s %s\n' "$C_GREEN" "$C_OFF" "$*"; }
 warn() { printf '      %s⚠ %s%s\n' "$C_GOLD" "$*" "$C_OFF"; }
 fail() { printf '\n%s✗ %s%s\n' "$C_RED" "$*" "$C_OFF" >&2; exit 1; }
+
+# ---------- القناة: home (العامة، الافتراضي) أو full ----------
+EDITION="${HOMEGUARD_EDITION:-}"
+[ $# -ge 1 ] && EDITION="$1"
+[ -n "$EDITION" ] || EDITION="home"
+case "$EDITION" in
+    home) ASSET_PREFIX="homeguard-home"; EDITION_LABEL="Home (المنزل)" ;;
+    full) ASSET_PREFIX="homeguard-go";   EDITION_LABEL="Full (الكاملة)" ;;
+    *) fail "قناة غير معروفة: $EDITION — المتاح: home (الافتراضي) أو full. مثال: HOMEGUARD_EDITION=full sudo sh /tmp/homeguard-install.sh" ;;
+esac
+
+# select_release <releases.json>: يطبع أحدث Release من القناة
+# الحالية لمعالج $ARCH: ASSET<TAB>ASSET_URL<TAB>SUMS_URL
+# (SUMS_URL فاضي لو الـRelease مافيهوش SHA256SUMS.txt).
+# بيتجاهل draft/prerelease وقناة النسخة التانية، وبيختار أعلى
+# إصدار بين المرشحين مش آخر واحد اتنشر. مافيش مرشح = مافيش طباعة.
+select_release() {
+    awk -v prefix="$ASSET_PREFIX" -v arch="$ARCH" '
+        function vercmp(a, b,   na, nb, pa, pb, i, x, y) {
+            na = split(a, pa, "."); nb = split(b, pb, ".")
+            for (i = 1; i <= na || i <= nb; i++) {
+                x = (i <= na) ? pa[i] + 0 : 0
+                y = (i <= nb) ? pb[i] + 0 : 0
+                if (x != y) return (x > y) ? 1 : -1
+            }
+            return 0
+        }
+        function flush() {
+            if (cur_ver != "" && !cur_bad && \
+                (best_ver == "" || vercmp(cur_ver, best_ver) > 0)) {
+                best_ver = cur_ver; best_asset = cur_asset
+                best_url = cur_url; best_sums = cur_sums
+            }
+            cur_ver = ""; cur_asset = ""; cur_url = ""
+            cur_sums = ""; cur_bad = 0
+        }
+        /"tag_name":/ { flush() }
+        /"draft": true/ || /"prerelease": true/ { cur_bad = 1 }
+        /"browser_download_url":/ {
+            url = $0
+            sub(/.*"browser_download_url": "/, "", url)
+            sub(/".*/, "", url)
+            if (url ~ ("/" prefix "-v[0-9]+(\\.[0-9]+)*-linux-" arch "$")) {
+                asset = url; sub(/.*\//, "", asset)
+                ver = asset
+                sub("^" prefix "-v", "", ver)
+                sub("-linux-" arch "$", "", ver)
+                cur_ver = ver; cur_asset = asset; cur_url = url
+            } else if (url ~ /\/SHA256SUMS\.txt$/) {
+                cur_sums = url
+            }
+        }
+        END {
+            flush()
+            if (best_ver != "")
+                printf "%s\t%s\t%s\n", best_asset, best_url, best_sums
+        }
+    ' "$1"
+}
 banner
 
-# ---------- لازم مسئول ----------
-if [ "$(id -u)" -ne 0 ]; then
+# ---------- لازم مسئول (إلا في dry-run: عرض اختيار بس) ----------
+if [ -z "${HOMEGUARD_DRY_RUN:-}" ] && [ "$(id -u)" -ne 0 ]; then
     fail "شغّل المثبت كمسئول: sudo sh /tmp/homeguard-install.sh"
 fi
 
@@ -72,12 +139,36 @@ case "$(uname -m)" in
     aarch64|arm64) ARCH=arm64 ;;
     armv7l|armv7*) ARCH=armv7 ;;
     i386|i686)     ARCH=386 ;;
-    *) fail "معالج غير مدعوم: $(uname -m) — المدعوم: ARMv7 وARM64 وAMD64 و386." ;;
+    *) ARCH="" ;;
 esac
+# تجاوز صريح للمعالج (مفيد في dry-run لجهاز تاني)
+if [ -n "${HOMEGUARD_ARCH:-}" ]; then
+    case "$HOMEGUARD_ARCH" in
+        armv7|arm64|amd64|386) ARCH="$HOMEGUARD_ARCH" ;;
+        *) fail "HOMEGUARD_ARCH غير مدعوم: $HOMEGUARD_ARCH — المدعوم: armv7 وarm64 وamd64 و386." ;;
+    esac
+fi
+[ -n "$ARCH" ] || fail "معالج غير مدعوم: $(uname -m) — المدعوم: ARMv7 وARM64 وAMD64 و386."
 
 step "اكتشاف النظام والمعالج"
 info "النظام: ${PRETTY_NAME:-$DISTRO_ID}"
 info "المعالج: $(uname -m) — نسخة HomeGuard المناسبة: linux-$ARCH"
+info "القناة: $EDITION_LABEL ($ASSET_PREFIX-v<الإصدار>-linux-$ARCH)"
+
+# ---------- dry-run: اعرض الاختيار واخرج من غير أي تثبيت ----------
+if [ -n "${HOMEGUARD_DRY_RUN:-}" ]; then
+    command -v curl >/dev/null 2>&1 || fail "dry-run محتاج curl."
+    curl -fsSL -H "Accept: application/vnd.github+json" \
+        "https://api.github.com/repos/$REPO/releases?per_page=100" \
+        -o "$TMP_DIR/releases.json" || fail "مش قادر أوصل لـGitHub — اتأكد من الإنترنت وجرّب تاني."
+    SELECTED=$(select_release "$TMP_DIR/releases.json")
+    [ -n "$SELECTED" ] || fail "مش لاقي Release لنسخة $EDITION_LABEL ($ASSET_PREFIX) لمعالجك ($ARCH) في قائمة الـReleases."
+    printf 'DRY-RUN edition=%s arch=%s asset=%s\n' "$EDITION" "$ARCH" \
+        "$(printf '%s' "$SELECTED" | cut -f1)"
+    printf 'DRY-RUN asset_url=%s\n' "$(printf '%s' "$SELECTED" | cut -f2)"
+    printf 'DRY-RUN sums_url=%s\n' "$(printf '%s' "$SELECTED" | cut -f3)"
+    exit 0
+fi
 
 # ---------- تثبيت FreeRADIUS حسب النظام ----------
 step "تثبيت FreeRADIUS والأدوات اللازمة"
@@ -116,24 +207,29 @@ else
 fi
 ok "إعدادات FreeRADIUS في: $RADDB"
 
-# ---------- تنزيل آخر نسخة والتحقق من البصمة ----------
-step "تنزيل آخر نسخة HomeGuard والتحقق من بصمتها"
+# ---------- تنزيل أحدث نسخة من القناة والتحقق من البصمة ----------
+step "تنزيل أحدث نسخة HomeGuard $EDITION_LABEL والتحقق من بصمتها"
 curl -fsSL -H "Accept: application/vnd.github+json" \
-    "https://api.github.com/repos/$REPO/releases/latest" \
-    -o "$TMP_DIR/release.json" || fail "مش قادر أوصل لـGitHub — اتأكد من الإنترنت وجرّب تاني."
+    "https://api.github.com/repos/$REPO/releases?per_page=100" \
+    -o "$TMP_DIR/releases.json" || fail "مش قادر أوصل لـGitHub — اتأكد من الإنترنت وجرّب تاني."
 
-ASSET=$(grep -oE "homeguard-go-[^\"]*-linux-$ARCH" "$TMP_DIR/release.json" | head -1 || true)
-[ -n "$ASSET" ] || fail "مش لاقي نسخة لمعالجك ($ARCH) في آخر Release."
-ASSET_URL=$(grep -oE "https://github.com/$REPO/releases/download/[^\"]*/$ASSET" "$TMP_DIR/release.json" | head -1)
-SUMS_URL=$(grep -oE "https://github.com/$REPO/releases/download/[^\"]*/SHA256SUMS.txt" "$TMP_DIR/release.json" | head -1)
-[ -n "$ASSET_URL" ] && [ -n "$SUMS_URL" ] || fail "روابط التنزيل مش كاملة في آخر Release."
-ok "آخر نسخة: $ASSET"
+SELECTED=$(select_release "$TMP_DIR/releases.json")
+[ -n "$SELECTED" ] || fail "مش لاقي Release لنسخة $EDITION_LABEL ($ASSET_PREFIX) لمعالجك ($ARCH) في قائمة الـReleases — اتأكد من القناة (home أو full) وجرّب تاني."
+ASSET=$(printf '%s' "$SELECTED" | cut -f1)
+ASSET_URL=$(printf '%s' "$SELECTED" | cut -f2)
+SUMS_URL=$(printf '%s' "$SELECTED" | cut -f3)
+[ -n "$ASSET" ] && [ -n "$ASSET_URL" ] || fail "روابط التنزيل مش كاملة في الـRelease المختار."
+ok "أحدث نسخة $EDITION_LABEL: $ASSET"
 
-curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"
 curl -fsSL "$ASSET_URL" -o "$TMP_DIR/$ASSET"
-( cd "$TMP_DIR" && grep " $ASSET\$" SHA256SUMS.txt | sha256sum -c - >/dev/null ) \
-    || fail "بصمة الملف اللي نزل مش مطابقة — وقّفت التثبيت للأمان."
-ok "بصمة SHA256 سليمة"
+if [ -n "$SUMS_URL" ]; then
+    curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"
+    ( cd "$TMP_DIR" && grep " $ASSET\$" SHA256SUMS.txt | sha256sum -c - >/dev/null ) \
+        || fail "بصمة الملف اللي نزل مش مطابقة — وقّفت التثبيت للأمان."
+    ok "بصمة SHA256 سليمة"
+else
+    warn "الـRelease ده مافيهوش SHA256SUMS.txt — كمّلت من غير تحقق بصمة (النسخ الجديدة بتنزل ببصمة)."
+fi
 
 # ---------- المستخدم والمجلدات ----------
 step "تجهيز مستخدم السيرفر والمجلدات"
@@ -405,6 +501,7 @@ if [ -n "$ADMIN_FIRST_LOGIN" ]; then
 else
     printf '  كلمة السر   : زي ما هي (قاعدة بيانات موجودة من قبل)\n'
 fi
+printf '  القناة      : %s (%s)\n' "$EDITION_LABEL" "$EDITION"
 printf '  النسخة      : %s\n' "$ASSET"
 printf '  النظام      : %s — %s\n' "${PRETTY_NAME:-$DISTRO_ID}" "$(uname -m)"
 printf '  الإقلاع الذاتي: %s\n' "$INIT_LABEL"
